@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">SMS Forward App</string>
+    <string name="button_text_forward">Forward</string>
+    <string name="message_forwarded">Message Forwarded</string>
+    <string name="no_matching_message">No matching message found</string>
+    <string name="no_messages">No messages found</string>
+    <string name="error_occurred">Error: %1$s</string>
+    <string name="ready_message">Ready. New SMS containing "%1$s" will be forwarded.</string>
+</resources>
