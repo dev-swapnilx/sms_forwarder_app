@@ -8,9 +8,11 @@
     <!-- adding internet permission -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <uses-permission android:name="android.permission.READ_SMS" />
+    <!-- since we only want to receive SMS, we don't need READ_SMS -->
+    <!-- <uses-permission android:name="android.permission.READ_SMS" /> -->
+    <!-- causing spam on webhooks -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
-    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- <uses-permission android:name="android.permission.SEND_SMS" /> -->
 
 
     <application

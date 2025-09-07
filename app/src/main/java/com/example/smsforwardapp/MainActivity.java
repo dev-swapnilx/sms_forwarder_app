@@ -35,47 +35,48 @@ public class MainActivity extends AppCompatActivity {
     private static final String WEBHOOK_URL = "https://eoqh54dgqddw7rb.m.pipedream.net/";
     private static final String PREFS       = "sms_forwarder_dedupe";   // must match SmsReceiver
     private static final long   POLL_MS     = 10_000;                   // poll every 10 s
+    
+    private static final long   FIVE_MIN_MS = 5 * 60 * 1000L;
+
+
     /* ----------------------------------- */
+
     private static final Pattern OTP_PATTERN =
             Pattern.compile("\\b(\\d{4,8})\\b(?=\\s+is\\s+the\\s+OTP)", Pattern.CASE_INSENSITIVE);
     /* ----------------------------------- */
 
+    private long cutoffTime;   // = now - 5 min
+
     
 
-    @Override
+   @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        /* ---- request both READ & RECEIVE so we can poll the SMS DB ---- */
+        /* ---- ask for RECEIVE_SMS so SmsReceiver can fire ---- */
         ActivityCompat.requestPermissions(
                 this,
-                new String[]{
-                        Manifest.permission.READ_SMS,
-                        Manifest.permission.RECEIVE_SMS
-                },
+                new String[]{ Manifest.permission.RECEIVE_SMS },
                 REQ_SMS
         );
-        /* ---------------------------------------------------------------- */
+        /* ----------------------------------------------------- */
 
         textView = findViewById(R.id.textView);
 
-        // If permission already granted (e.g., second launch) → update UI & start polling.
         if (ActivityCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS)
                 == PackageManager.PERMISSION_GRANTED) {
-            textView.setText(getString(R.string.ready_message, "swapnil"));
-            startContinuousScan();      // ← NEW
+            textView.setText(getString(R.string.ready_message, "OTP"));
         }
     }
 
     /* ---------- UNCOMMENTED & UPDATED ---------- */
     @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == REQ_SMS) {
-            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-                textView.setText(getString(R.string.ready_message, "swapnil"));
-                startContinuousScan();  // ← NEW
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == REQ_SMS) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                textView.setText(getString(R.string.ready_message, "OTP"));
             } else {
                 Toast.makeText(this, "SMS permission is required.", Toast.LENGTH_LONG).show();
                 textView.setText("Permission denied.");
@@ -94,7 +95,7 @@ public class MainActivity extends AppCompatActivity {
                 try (Cursor cursor = getContentResolver().query(
                         Uri.parse("content://sms"),
                         null,
-                        "type IN (1,2)",          // INBOX + SENT
+                        "type IN (1,2) AND date >= ?",           // INBOX + SENT
                         null,
                         "date DESC")) {
 
