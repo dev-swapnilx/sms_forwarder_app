@@ -14,72 +14,101 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class SmsReceiver extends BroadcastReceiver {
 
-    // Your webhook
-    private static final String WEBHOOK_URL = "https://eoqh54dgqddw7rb.m.pipedream.net/";
-    private static final String TAG = "SmsReceiver";
+    private static final String TAG   = "SmsReceiver";
     private static final String PREFS = "sms_forwarder_dedupe";
+    private static final String WEBHOOK_URL = "https://eoqh54dgqddw7rb.m.pipedream.net/";
+    // private static final String WEBHOOK_URL = "http://192.168.1.6:3000/received-sms";
+
+    
+
+    // Process broadcasts one at a time to avoid races
+    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+
+    // Optional OTP filter: 4–8 digits followed by "is the OTP"
+    private static final Pattern OTP_PATTERN =
+            Pattern.compile("\\b(\\d{4,8})\\b(?=\\s+is\\s+the\\s+OTP)", Pattern.CASE_INSENSITIVE);
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())) return;
 
         final PendingResult pendingResult = goAsync();
-        Executors.newSingleThreadExecutor().execute(() -> {
+
+        EXEC.execute(() -> {
             try {
-                // Collect all message parts
-                SmsMessage[] msgs = Telephony.Sms.Intents.getMessagesFromIntent(intent);
-                if (msgs == null || msgs.length == 0) {
-                    pendingResult.finish();
-                    return;
+                SmsMessage[] parts = Telephony.Sms.Intents.getMessagesFromIntent(intent);
+                if (parts == null || parts.length == 0) {
+                    return; // finally will finish()
                 }
 
-                String address = msgs[0].getOriginatingAddress();
-                long timestamp = 0L;
+                // Stitch multipart body and collect metadata
                 StringBuilder bodyBuilder = new StringBuilder();
-                for (SmsMessage m : msgs) {
-                    if (m == null) continue;
-                    if (m.getOriginatingAddress() != null) address = m.getOriginatingAddress();
-                    if (m.getMessageBody() != null) bodyBuilder.append(m.getMessageBody());
-                    timestamp = Math.max(timestamp, m.getTimestampMillis());
+                String address = parts[0].getOriginatingAddress();
+                long timestamp = 0L;
+
+                for (SmsMessage smsPart : parts) {
+                    if (smsPart == null) continue;
+                    String seg = smsPart.getMessageBody();
+                    if (seg != null) bodyBuilder.append(seg);
+                    timestamp = Math.max(timestamp, smsPart.getTimestampMillis());
+                    if (address == null) address = smsPart.getOriginatingAddress();
                 }
                 String body = bodyBuilder.toString();
 
-                // Filter for "swapnil"
-                if (body == null || !body.toLowerCase(Locale.ROOT).contains("swapnil")) {
-                    pendingResult.finish();
-                    return;
-                }
-
-                // De-dupe: avoid re-sending the same SMS (simple key)
-                String key = (address == null ? "" : address) + "|" + timestamp + "|" + body.hashCode();
+                // Dedupe per (from | ts | bodyHash)
                 SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String key = (address == null ? "" : address) + "|" + timestamp + "|" + body.hashCode();
                 if (sp.getBoolean(key, false)) {
-                    // Already sent
-                    pendingResult.finish();
+                    Log.i(TAG, "Duplicate message suppressed");
                     return;
                 }
 
-                // Build JSON payload
+                // (Optional) Only forward OTP-looking messages. Remove this block to forward ALL.
+                Matcher matcher = OTP_PATTERN.matcher(body);
+                String otp = null;
+                if (matcher.find()) {
+                    otp = matcher.group(1);
+                } else {
+                    Log.i(TAG, "No OTP pattern found; skipping forwarding");
+                    return;
+                }
+
+                // Build payload
+                SimpleDateFormat isoFmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US);
                 JSONObject json = new JSONObject();
                 json.put("from", address);
                 json.put("body", body);
-                json.put("timestamp", timestamp);
+                // if (otp != null) json.put("otp", otp);
+                // if otp not present send ""
+                json.put("otp", otp != null ? otp : "");
+                json.put("recieved_at", isoFmt.format(new Date(timestamp)));
 
-                // POST to webhook
+                // Send
                 postJson(WEBHOOK_URL, json.toString());
 
                 // Mark as sent
                 sp.edit().putBoolean(key, true).apply();
 
             } catch (Exception e) {
-                Log.e(TAG, "Error handling SMS", e);
+                Log.e(TAG, "Error handling incoming SMS", e);
             } finally {
-                pendingResult.finish();
+                // IMPORTANT: call finish() exactly once
+                try {
+                    pendingResult.finish();
+                } catch (IllegalStateException ise) {
+                    // Guard in case the system finished it (rare), but don't crash
+                    Log.w(TAG, "pendingResult.finish() already called", ise);
+                }
             }
         });
     }
@@ -90,15 +119,12 @@ public class SmsReceiver extends BroadcastReceiver {
         try {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
             }
-
-            // Force the request/response cycle to complete
             int code = conn.getResponseCode();
             Log.i(TAG, "Webhook response code: " + code);
         } finally {
