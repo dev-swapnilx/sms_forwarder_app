@@ -10,6 +10,9 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -27,7 +30,6 @@ public class SmsReceiver extends BroadcastReceiver {
     private static final String TAG   = "SmsReceiver";
     private static final String PREFS = "sms_forwarder_dedupe";
     private static final String WEBHOOK_URL = "https://eoqh54dgqddw7rb.m.pipedream.net/";
-    // private static final String WEBHOOK_URL = "http://192.168.1.6:3000/received-sms";
 
     
 
@@ -35,6 +37,8 @@ public class SmsReceiver extends BroadcastReceiver {
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
 
     // Optional OTP filter: 4–8 digits followed by "is the OTP"
+//    private static final Pattern OTP_PATTERN = Pattern.compile("\\b\\d{4,8}\\b", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern OTP_PATTERN =
             Pattern.compile("\\b(\\d{4,8})\\b(?=\\s+is\\s+the\\s+OTP)", Pattern.CASE_INSENSITIVE);
 
@@ -114,21 +118,59 @@ public class SmsReceiver extends BroadcastReceiver {
     }
 
     private void postJson(String urlStr, String jsonBody) throws Exception {
-        URL url = new URL(urlStr);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        HttpURLConnection conn = null;
         try {
+            Log.d(TAG, "Attempting to connect to: " + urlStr);
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
+            conn.setConnectTimeout(15000); // Increased timeout to 15 seconds
+            conn.setReadTimeout(15000);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("Accept", "application/json");
+            
+            // Log request details
+            Log.d(TAG, "Sending POST request to: " + urlStr);
+            Log.d(TAG, "Request body: " + jsonBody);
+            
+            // Write request body
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                byte[] input = jsonBody.getBytes(StandardCharsets.UTF_8);
+                os.write(input, 0, input.length);
             }
-            int code = conn.getResponseCode();
-            Log.i(TAG, "Webhook response code: " + code);
+            
+            // Get response
+            int responseCode = conn.getResponseCode();
+            String responseMessage = conn.getResponseMessage();
+            Log.i(TAG, String.format("Response code: %d, message: %s", responseCode, responseMessage));
+            
+            // Read error stream if response code is not 2xx
+            if (responseCode < 200 || responseCode >= 300) {
+                String errorResponse = "";
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getErrorStream(), StandardCharsets.UTF_8))) {
+                    String responseLine;
+                    StringBuilder response = new StringBuilder();
+                    while ((responseLine = br.readLine()) != null) {
+                        response.append(responseLine.trim());
+                    }
+                    errorResponse = response.toString();
+                } catch (Exception e) {
+                    Log.e(TAG, "Error reading error stream", e);
+                }
+                throw new IOException(String.format("Server returned HTTP response code: %d, message: %s, response: %s", 
+                    responseCode, responseMessage, errorResponse));
+            }
+            
+        } catch (Exception e) {
+            String errorMsg = "Error sending request to " + urlStr + ": " + e.getMessage();
+            Log.e(TAG, errorMsg, e);
+            throw new IOException(errorMsg, e);
         } finally {
-            conn.disconnect();
+            if (conn != null) {
+                conn.disconnect();
+            }
         }
     }
 }
